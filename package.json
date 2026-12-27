@@ -27,7 +27,7 @@
     "bridge"
   ],
   "bin": {
-    "pi-herdr-mobile-bridge": "./bin/pi-herdr-mobile-bridge.mjs"
+    "pi-herdr-mobile-bridge": "bin/pi-herdr-mobile-bridge.mjs"
   },
   "exports": {
     ".": "./extensions/herdr-bridge.ts",
