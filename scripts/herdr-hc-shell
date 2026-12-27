@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -u
+
+SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/herdr-bridge"
+LOG_FILE="$STATE_DIR/shell.log"
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+chmod 700 "$STATE_DIR" 2>/dev/null || true
+
+resolve_real_shell() {
+    local candidate="${HERDR_BRIDGE_REAL_SHELL:-${SHELL:-/bin/bash}}"
+    local resolved
+    resolved="$(readlink -f "$candidate" 2>/dev/null || printf '%s' "$candidate")"
+    if [ "$resolved" = "$SELF" ] || [ ! -x "$candidate" ]; then
+        if [ -x /bin/bash ]; then
+            candidate="/bin/bash"
+        else
+            candidate="/bin/sh"
+        fi
+    fi
+    printf '%s' "$candidate"
+}
+
+REAL_SHELL="$(resolve_real_shell)"
+
+log_msg() {
+    printf '[%s] %s\n' "$(date -Is 2>/dev/null || date)" "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+# Safeguard: never recurse or intercept non-interactive (-c) / non-herdr / nested hc invocations.
+for arg in "$@"; do
+    case "$arg" in
+        -c|-ic|-lc|-ilc|-lic|-cl|-cil|-cli)
+            exec "$REAL_SHELL" "$@"
+            ;;
+    esac
+done
+
+export PATH="$HOME/.local/bin:$PATH"
+
+if [ -n "${HC_TERMINAL_ID:-}" ] || [ "${HERDR_BRIDGE_INNER:-0}" = "1" ] || [ -z "${HERDR_PANE_ID:-}" ]; then
+    exec "$REAL_SHELL" "$@"
+fi
+
+HC_BIN="$(command -v hc 2>/dev/null || true)"
+if [ -z "$HC_BIN" ] || [ ! -x "$HC_BIN" ]; then
+    exec "$REAL_SHELL" "$@"
+fi
+
+ADDR=""
+
+# If herdr-bridge asked us to attach to an existing mobile-created hc terminal, do so directly.
+if [ -n "${HERDR_BRIDGE_ATTACH:-}" ]; then
+    ADDR="$HERDR_BRIDGE_ATTACH"
+else
+    # Reuse an existing live hc terminal already labeled for this herdr pane, if any.
+    ADDR="$(
+        printf '{"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}}\n' \
+            | "$HC_BIN" connect 2>/dev/null \
+            | python3 -c '
+import json, os, sys
+target = os.environ.get("HERDR_PANE_ID", "")
+try:
+    resp = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for t in (resp.get("result") or {}).get("terminals", []):
+    if t.get("state") != "live":
+        continue
+    labels = t.get("labels") or {}
+    if labels.get("herdr_pane") == target and t.get("address"):
+        print(t["address"])
+        break
+' 2>/dev/null || true
+    )"
+fi
+
+if [ -n "$ADDR" ]; then
+    "$HC_BIN" label "$ADDR" \
+        "herdr_pane=${HERDR_PANE_ID}" \
+        "herdr_tab=${HERDR_TAB_ID:-}" \
+        "herdr_workspace=${HERDR_WORKSPACE_ID:-}" \
+        "herdr_shell_pid=$$" \
+        "herdr_bridge=1" >/dev/null 2>&1 || true
+else
+    OUT="$(
+        "$HC_BIN" run --bg --keep --no-parent --no-notify \
+            --cwd "$PWD" \
+            --label "herdr_pane=${HERDR_PANE_ID}" \
+            --label "herdr_tab=${HERDR_TAB_ID:-}" \
+            --label "herdr_workspace=${HERDR_WORKSPACE_ID:-}" \
+            --label "herdr_shell_pid=$$" \
+            --label "herdr_bridge=1" \
+            --json 2>>"$LOG_FILE" || true
+    )"
+    ADDR="$(
+        printf '%s' "$OUT" | python3 -c '
+import json, sys
+raw = sys.stdin.read().strip()
+if not raw:
+    sys.exit(0)
+try:
+    d = json.loads(raw)
+except Exception:
+    sys.exit(0)
+addr = d.get("address") or (d.get("terminal") or {}).get("address") or ""
+if addr:
+    print(addr)
+' 2>/dev/null || true
+    )"
+    if [ -z "$ADDR" ]; then
+        log_msg "failed to spawn hc terminal for pane=${HERDR_PANE_ID} cwd=${PWD}; out=${OUT}"
+        exec "$REAL_SHELL" "$@"
+    fi
+fi
+
+# Notify bridge daemon to reconcile promptly.
+pkill -USR1 -f '/\.local/bin/herdr-bridge run' 2>/dev/null || true
+
+ATTACH_BIN="$HOME/.local/bin/herdr-hc-attach"
+if [ -x "$ATTACH_BIN" ]; then
+    exec "$ATTACH_BIN" "$ADDR"
+fi
+exec "$HC_BIN" attach "$ADDR"

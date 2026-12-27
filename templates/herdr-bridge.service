@@ -1,0 +1,13 @@
+[Unit]
+Description=Herdr TUI to herdr-core (hc) Mobile Bridge
+After=default.target
+
+[Service]
+Type=simple
+ExecStart={{BIN_DIR}}/herdr-bridge run
+Environment=PATH={{BIN_DIR}}:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

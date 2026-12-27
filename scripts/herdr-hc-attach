@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Wrap `hc attach <addr>` to mirror the remote hc terminal's live CWD via chdir + OSC 7."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import urllib.parse
+from typing import Any, Optional
+
+
+def find_hc_bin() -> str:
+    local = os.path.expanduser("~/.local/bin/hc")
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return local
+    return shutil.which("hc") or "hc"
+
+
+def format_osc7(path: str, hostname: str) -> bytes:
+    quoted = urllib.parse.quote(path, safe="/")
+    return f"\x1b]7;file://{hostname}{quoted}\x07".encode("utf-8")
+
+
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        try:
+            n = os.write(fd, view[written:])
+        except OSError:
+            return
+        if n <= 0:
+            return
+        written += n
+
+
+def fetch_hc_cwd(hc_bin: str, addr: str) -> Optional[str]:
+    req = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "terminal.get", "params": {"terminal": addr}}
+    ) + "\n"
+    try:
+        proc = subprocess.run(
+            [hc_bin, "connect"],
+            input=req,
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        resp = json.loads(proc.stdout.strip().splitlines()[0])
+    except ValueError:
+        return None
+    term = resp.get("result")
+    if not isinstance(term, dict):
+        return None
+    fg = term.get("foreground")
+    cwd = (fg.get("cwd") if isinstance(fg, dict) else None) or term.get("cwd")
+    return str(cwd) if cwd else None
+
+
+def track_cwd_loop(hc_bin: str, addr: str, stop: threading.Event) -> None:
+    hostname = socket.gethostname()
+    last_cwd: Optional[str] = None
+    while not stop.is_set():
+        live_cwd = fetch_hc_cwd(hc_bin, addr)
+        if live_cwd and live_cwd != last_cwd and os.path.isdir(live_cwd):
+            try:
+                os.chdir(live_cwd)
+            except OSError:
+                pass
+            write_all(1, format_osc7(live_cwd, hostname))
+            last_cwd = live_cwd
+        stop.wait(1.0)
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or not sys.argv[1]:
+        sys.stderr.write("usage: herdr-hc-attach <hc_terminal_addr>\n")
+        return 2
+    addr = sys.argv[1]
+    hc_bin = find_hc_bin()
+    stop = threading.Event()
+
+    proc = subprocess.Popen([hc_bin, "attach", addr])
+
+    def _forward_sig(signum: int, _frame: Any) -> None:
+        if proc.poll() is None:
+            try:
+                proc.send_signal(signum)
+            except OSError:
+                pass
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, _forward_sig)
+
+    t = threading.Thread(target=track_cwd_loop, args=(hc_bin, addr, stop), daemon=True)
+    t.start()
+
+    try:
+        return proc.wait()
+    finally:
+        stop.set()
+        t.join(timeout=0.5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

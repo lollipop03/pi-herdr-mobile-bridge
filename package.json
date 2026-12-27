@@ -1,0 +1,63 @@
+{
+  "name": "pi-herdr-mobile-bridge",
+  "version": "0.1.0",
+  "description": "Pi extension and installer bridging Herdr TUI workspaces/tabs/panes with herdr-core (hc) / Herdr Mobile App",
+  "type": "module",
+  "license": "MIT",
+  "author": "lollipop03",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lollipop03/pi-herdr-mobile-bridge.git"
+  },
+  "homepage": "https://github.com/lollipop03/pi-herdr-mobile-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/lollipop03/pi-herdr-mobile-bridge/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "herdr",
+    "herdr-core",
+    "tui",
+    "mobile",
+    "bridge"
+  ],
+  "bin": {
+    "pi-herdr-mobile-bridge": "./bin/pi-herdr-mobile-bridge.mjs"
+  },
+  "exports": {
+    ".": "./extensions/herdr-bridge.ts",
+    "./lib": "./lib/bridge.mjs"
+  },
+  "files": [
+    "bin",
+    "extensions",
+    "lib",
+    "scripts",
+    "skills",
+    "templates",
+    "README.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/herdr-bridge.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
